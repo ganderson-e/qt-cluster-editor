@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qt-cluster-editor"
+version = "0.1.0"
+description = "Look at clustered data in a window, compare clusterings, and edit their labels by hand"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy", "matplotlib>=3.8", "PySide6-Essentials>=6.7", "pyqtgraph>=0.14"]
+
+[tool.setuptools]
+packages = ["qt_cluster_editor"]
+package-data = {qt_cluster_editor = ["page.html"]}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

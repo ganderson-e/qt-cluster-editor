@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- This page holds its own data and code. It loads nothing and sends nothing. -->
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>__TITLE__</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 13px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif; color: var(--ink);
+  background: var(--page); display: flex; flex-direction: column; padding: 10px; gap: 8px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+h1 { font-size: 15px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line);
+  border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+button:hover { background: var(--hover); }
+button:disabled { color: var(--faint); cursor: default; background: transparent; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--on); outline-offset: 1px; }
+button[aria-pressed="true"].tool { background: var(--on); border-color: var(--on);
+  color: var(--on-ink); }
+.pair { display: flex; }
+.pair button:first-child { border-radius: 6px 0 0 6px; }
+.pair button:last-child { border-radius: 0 6px 6px 0; border-left: none; }
+.muted { color: var(--muted); }
+main { flex: 1; min-height: 0; display: flex; gap: 8px; }
+#graphs { flex: 1; min-width: 0; display: grid; gap: 8px; overflow: auto;
+  grid-auto-rows: minmax(260px, 1fr); }
+.graph { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 6px 8px; }
+.graph .head { display: flex; justify-content: flex-end; gap: 4px; }
+.graph button { border: none; color: var(--muted); padding: 1px 8px; }
+.graph button:disabled { color: var(--faint); }
+.plot { flex: 1; position: relative; min-height: 0; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+#side { width: 230px; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+#side input { font: inherit; color: inherit; background: var(--card); width: 100%;
+  border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+#bar canvas { position: static; display: block; width: 100%; height: 14px; }
+#ends { display: flex; justify-content: space-between; color: var(--muted); }
+#clusters { flex: 1; overflow: auto; background: var(--card); border: 1px solid var(--line);
+  border-radius: 6px; }
+.row { display: flex; align-items: center; }
+.row:hover { background: var(--hover); }
+.row button { border: none; background: none; }
+.row .show { flex: 1; display: flex; align-items: center; gap: 8px; text-align: left;
+  padding: 3px 8px; min-width: 0; }
+.row .show span:nth-child(2) { flex: 1; }
+.row .show[aria-pressed="false"] { opacity: 0.4; text-decoration: line-through; }
+.row .only { color: var(--muted); padding: 3px 8px; }
+.mark { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.mark.noise { border-radius: 0; background: none !important; line-height: 8px; }
+#tip { position: fixed; z-index: 9; pointer-events: none; white-space: pre; display: none;
+  background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px;
+  box-shadow: 0 2px 8px #0003; }
+@media (max-width: 760px) {
+  body { height: auto; }
+  main { flex-direction: column; }
+  #graphs { grid-template-columns: 1fr !important; overflow: visible;
+    grid-auto-rows: 70vw; }
+  #side { width: auto; max-height: 60vh; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <div class="pair">
+    <button class="tool" id="pan" aria-pressed="true" title="Drag to move a graph">Pan</button>
+    <button class="tool" id="box" aria-pressed="false"
+      title="Drag a box to zoom to it. Shift + drag always does this.">Box zoom</button>
+  </div>
+  <button id="reset">Reset all</button>
+  <span class="muted">Scroll to zoom, drag to move, and point at a dot to see its values.</span>
+</header>
+<main>
+  <div id="graphs"></div>
+  <div id="side">
+    <div id="bar" hidden><div id="value"></div><canvas width="256" height="1"></canvas>
+      <div id="ends"><span></span><span></span></div></div>
+    <input id="search" type="search" placeholder="Find a cluster number"
+      aria-label="Find a cluster number">
+    <div class="pair"><button id="all">Show all</button><button id="none">Hide all</button></div>
+    <div id="clusters"></div>
+    <div id="count" class="muted"></div>
+  </div>
+</main>
+<div id="tip"></div>
+<noscript>This page needs JavaScript. If you see this in a mail program or a preview, save the
+file and open it in a browser.</noscript>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+"use strict";
+const page = JSON.parse(document.getElementById("data").textContent);
+const get = id => document.getElementById(id);
+
+function make(tag, parent, text, name) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  if (name) element.className = name;
+  parent.append(element);
+  return element;
+}
+
+function unpack({type, data}) {
+  const text = atob(data), bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return new {uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array,
+              float32: Float32Array, float64: Float64Array}[type](bytes.buffer);
+}
+
+for (const [name, color] of Object.entries(page.theme))
+  document.documentElement.style.setProperty("--" + name.replace(" ", "-"), color);
+document.documentElement.style.colorScheme = page.dark ? "dark" : "light";
+get("title").textContent = page.title;
+
+const columns = page.columns.map(column => ({...column, values: unpack(column.values)}));
+const clusters = page.clusters.map(cluster => ({...cluster, on: true}));
+const cluster = unpack(page.cluster), look = unpack(page.look), marks = unpack(page.marks);
+const selected = unpack(page.selected), count = cluster.length;
+const order = new Uint32Array(count);   // noise goes behind the clusters
+{
+  let at = 0;
+  for (const noise of [true, false])
+    for (let i = 0; i < count; i++) if (clusters[cluster[i]].noise === noise) order[at++] = i;
+}
+
+// ---------------------------------------------------------------- numbers and dates
+
+function asText(value, column) {
+  if (Number.isNaN(value)) return "missing";
+  if (column.date) {
+    const text = new Date(value).toISOString().replace("T", " ").replace("Z", "");
+    return text.replace(/\.000$/, "").replace(/ 00:00:00$/, "");
+  }
+  if (column.whole) return String(value);
+  const text = value.toPrecision(6);
+  return text.includes("e") || !text.includes(".") ? text : text.replace(/\.?0+$/, "");
+}
+
+function ticks(low, high, most) {
+  const rough = (high - low) / Math.max(1, most), power = 10 ** Math.floor(Math.log10(rough));
+  const step = [1, 2, 5, 10].map(n => n * power).find(size => size >= rough) || rough;
+  const large = Math.max(Math.abs(low), Math.abs(high));
+  const digits = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+  const found = [];
+  for (let n = Math.ceil(low / step); n * step <= high && found.length < 99; n++) {
+    const value = n * step;
+    found.push([value, large >= 1e8 || large < 1e-3 && large > 0
+      ? value === 0 ? "0" : value.toExponential(Math.min(20, Math.max(0,
+          Math.floor(Math.log10(Math.abs(value)) + 1e-9) - Math.floor(Math.log10(step) + 1e-9))))
+      : value.toFixed(Math.min(digits, 20))]);
+  }
+  return found;
+}
+
+const SECOND = 1000, DAY = 86400 * SECOND;
+const SPANS = [1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 10800, 21600, 43200]
+  .map(n => n * SECOND).concat([1, 2, 5, 10].map(n => n * DAY));
+
+function dateTicks(low, high, most) {
+  const rough = (high - low) / Math.max(1, most), found = [];
+  const iso = value => new Date(value).toISOString();
+  if (rough > 10 * DAY) {   // whole months or years
+    const months = [1, 2, 3, 6, 12, 24, 60, 120, 240, 600, 1200, 2400, 6000, 12000]
+      .find(n => n * 30.4 * DAY >= rough) || 24000;
+    const first = new Date(low);
+    let month = Math.ceil((first.getUTCFullYear() * 12 + first.getUTCMonth()) / months) * months;
+    for (; found.length < 99; month += months) {
+      const date = new Date(0);
+      date.setUTCFullYear(Math.floor(month / 12), month % 12, 1);
+      if (+date > high) break;
+      if (+date >= low) found.push([+date, months % 12 ? iso(date).slice(0, 7)
+                                                       : String(date.getUTCFullYear())]);
+    }
+    return found;
+  }
+  if (rough < SECOND) {
+    const power = 10 ** Math.floor(Math.log10(rough));
+    const step = Math.max(1, [1, 2, 5, 10].map(n => n * power).find(size => size >= rough));
+    for (let t = Math.ceil(low / step) * step; t <= high && found.length < 99; t += step)
+      found.push([t, iso(t).slice(17, 23)]);
+    return found;
+  }
+  const step = SPANS.find(size => size >= rough) || 10 * DAY;
+  for (let t = Math.ceil(low / step) * step; t <= high && found.length < 99; t += step)
+    found.push([t, step >= DAY || t % DAY === 0 ? iso(t).slice(5, 10)
+                                                : iso(t).slice(11, step < 60 * SECOND ? 19 : 16)]);
+  return found;
+}
+
+// -------------------------------------------------------------------- marks
+
+// The dots are put into an array of pixels here, which is fast in every browser. A shape is a
+// list of its pixels, seen from its middle one, and how much of each it covers (0 to 255).
+
+let shapes = null;
+
+function drawShape(kind, ratio) {
+  const reach = Math.ceil((page.dot / 2 + page.stroke + 1) * ratio), size = 2 * reach + 1;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const paint = canvas.getContext("2d"), radius = page.dot / 2 * ratio;
+  paint.translate(size / 2, size / 2);
+  paint.lineWidth = page.stroke * ratio;
+  paint.beginPath();
+  if (kind === page.cross) {
+    const arm = radius * 0.8;
+    paint.moveTo(-arm, -arm);
+    paint.lineTo(arm, arm);
+    paint.moveTo(-arm, arm);
+    paint.lineTo(arm, -arm);
+    paint.stroke();
+  } else {
+    paint.arc(0, 0, radius, 0, 7);
+    paint.fill();
+  }
+  const pixels = paint.getImageData(0, 0, size, size).data, found = [];
+  for (let i = 0; i < size * size; i++)
+    if (pixels[4 * i + 3])
+      found.push([i % size - reach, Math.floor(i / size) - reach, pixels[4 * i + 3]]);
+  return {reach, pixels: found};
+}
+
+function makeShapes(ratio) {
+  const kinds = new Set();
+  for (let i = 3; i < marks.length; i += 4) kinds.add(marks[i]);
+  return {ratio, kinds: new Map([...kinds].map(kind => [kind, drawShape(kind, ratio)]))};
+}
+
+// -------------------------------------------------------------------- graphs
+
+class Graph {
+  constructor(given) {
+    this.x = columns[given.x];
+    this.y = columns[given.y];
+    this.home = given.home;
+    this.now = given.now.map(range => [...range]);
+    this.frame = make("section", get("graphs"), undefined, "graph");
+    const head = make("div", this.frame, undefined, "head");
+    this.button(head, "+", "Zoom in", () => this.zoom(0.7));
+    this.button(head, "\u2212", "Zoom out", () => this.zoom(1 / 0.7));
+    this.back = this.button(head, "Reset zoom", "Show all of this graph", () => this.reset());
+    this.plot = make("div", this.frame, undefined, "plot");
+    this.canvas = make("canvas", this.plot);
+    this.canvas.setAttribute("role", "img");
+    this.canvas.setAttribute("aria-label", `${this.y.name} against ${this.x.name}`);
+    this.fingers = new Map();
+    this.listen();
+    new ResizeObserver(() => this.draw()).observe(this.plot);
+  }
+
+  button(parent, text, title, action) {
+    const button = make("button", parent, text);
+    button.title = title;
+    button.setAttribute("aria-label", title);
+    button.onclick = action;
+    return button;
+  }
+
+  // ------------------------------------------------------------------ zoom
+
+  zoom(factor, at, sides = [0, 1]) {
+    for (const side of sides) {
+      const [low, high] = this.now[side], middle = at ? at[side] : (low + high) / 2;
+      const size = (high - low) * factor, full = this.home[side][1] - this.home[side][0];
+      if (size < 2e-5 * full && factor < 1 || size > 1e3 * full && factor > 1) continue;
+      this.now[side] = [middle - (middle - low) * factor, middle + (high - middle) * factor];
+    }
+    this.draw();
+  }
+
+  reset() {
+    this.now = this.home.map(range => [...range]);
+    this.draw();
+  }
+
+  /** The data at a place in the canvas. */
+  data(x, y) {
+    const {left, top, width, height} = this.area, [[x0, x1], [y0, y1]] = this.now;
+    return [x0 + (x - left) / width * (x1 - x0), y1 - (y - top) / height * (y1 - y0)];
+  }
+
+  // ----------------------------------------------------------------- mouse
+
+  place(event) {
+    const box = this.canvas.getBoundingClientRect();
+    return [event.clientX - box.left, event.clientY - box.top];
+  }
+
+  listen() {
+    const canvas = this.canvas;
+    canvas.addEventListener("wheel", event => {
+      event.preventDefault();
+      const [x, y] = this.place(event), {left, top, height} = this.area;
+      const turn = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1);
+      const sides = x < left ? [1] : y > top + height ? [0] : [0, 1];   // on the numbers: one axis
+      this.zoom(Math.exp(Math.max(-300, Math.min(300, turn)) * 0.0015), this.data(x, y), sides);
+    }, {passive: false});
+    canvas.addEventListener("pointerdown", event => {
+      if (event.button > 1) return;
+      canvas.setPointerCapture(event.pointerId);
+      const at = this.place(event);
+      this.fingers.set(event.pointerId, at);
+      const wantsBox = this.fingers.size === 1 && event.button === 0
+        && (tool === "box" || event.shiftKey);
+      this.box = wantsBox ? [at, at] : null;
+      this.start = this.fingers.size === 1 ? at : null;
+      hideTip();
+      event.preventDefault();
+    });
+    canvas.addEventListener("pointermove", event => {
+      const at = this.place(event), before = this.fingers.get(event.pointerId);
+      if (!before) {
+        this.pointAt(at, event);
+        return;
+      }
+      if (this.box) {
+        this.box[1] = at;
+      } else if (this.fingers.size === 2) {
+        const other = [...this.fingers].find(([id]) => id !== event.pointerId)[1];
+        const apart = (a, b) => Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1]));
+        const middle = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        this.move(middle(before, other), middle(at, other));
+        this.zoom(apart(before, other) / apart(at, other), this.data(...middle(at, other)));
+      } else {
+        this.move(before, at);
+      }
+      this.fingers.set(event.pointerId, at);
+      this.draw();
+    });
+    const stop = event => {
+      if (!this.fingers.delete(event.pointerId)) return;
+      if (this.box && event.type === "pointerup") {
+        const [a, b] = this.box, {left, top, width, height} = this.area;
+        const clip = ([x, y]) => [Math.min(left + width, Math.max(left, x)),
+                                  Math.min(top + height, Math.max(top, y))];
+        const [x0, y0] = this.data(...clip(a)), [x1, y1] = this.data(...clip(b));
+        if (Math.abs(a[0] - b[0]) > 3 && Math.abs(a[1] - b[1]) > 3 && x0 !== x1 && y0 !== y1)
+          this.now = [[Math.min(x0, x1), Math.max(x0, x1)], [Math.min(y0, y1), Math.max(y0, y1)]];
+      } else if (event.pointerType !== "mouse" && this.start) {   // a tap, if it did not move
+        const [x, y] = this.place(event);
+        if (Math.hypot(x - this.start[0], y - this.start[1]) < 8) this.pointAt([x, y], event);
+      }
+      this.box = null;
+      this.draw();
+    };
+    canvas.addEventListener("pointerup", stop);
+    canvas.addEventListener("pointercancel", stop);
+    canvas.addEventListener("pointerleave", hideTip);
+    canvas.addEventListener("dblclick", () => this.reset());
+  }
+
+  move(from, to) {
+    const a = this.data(...from), b = this.data(...to);
+    this.now = this.now.map(([low, high], side) => [low + a[side] - b[side],
+                                                    high + a[side] - b[side]]);
+  }
+
+  pointAt([x, y], event) {
+    const {left, top, width, height} = this.area, [[x0, x1], [y0, y1]] = this.now;
+    const wide = width / (x1 - x0), high = height / (y1 - y0);
+    let best = 100, row = -1;   // at most 10 pixels away
+    if (x >= left && x <= left + width && y >= top && y <= top + height)
+      for (let i = 0; i < count; i++) {
+        if (!clusters[cluster[i]].on) continue;
+        const dx = left + (this.x.values[i] - x0) * wide - x;
+        const dy = top + (y1 - this.y.values[i]) * high - y;
+        const distance = dx * dx + dy * dy;
+        if (distance < best) [best, row] = [distance, i];
+      }
+    if (row < 0) {
+      hideTip();
+      return;
+    }
+    const shown = new Set([this.x, this.y]);
+    if (page.value !== null) shown.add(columns[page.value]);
+    const tip = get("tip");
+    tip.textContent = [clusters[cluster[row]].name, `row ${row}`, ...[...shown].map(
+      column => `${column.name} = ${asText(column.values[row], column)}`)].join("\n");
+    tip.style.display = "block";
+    const {offsetWidth, offsetHeight} = tip;
+    tip.style.left = (event.clientX + 14 + offsetWidth > innerWidth
+      ? Math.max(0, event.clientX - 14 - offsetWidth) : event.clientX + 14) + "px";
+    tip.style.top = Math.max(0, event.clientY - 14 - offsetHeight) + "px";
+  }
+
+  // --------------------------------------------------------------- drawing
+
+  draw() {
+    this.waiting ||= requestAnimationFrame(() => {
+      this.waiting = 0;
+      this.paint();
+    });
+  }
+
+  paint() {
+    const ratio = window.devicePixelRatio || 1, canvas = this.canvas;
+    const wide = this.plot.clientWidth, high = this.plot.clientHeight;
+    if (!wide || !high) return;
+    if (canvas.width !== Math.round(wide * ratio) || canvas.height !== Math.round(high * ratio)) {
+      canvas.width = Math.round(wide * ratio);
+      canvas.height = Math.round(high * ratio);
+    }
+    const paint = canvas.getContext("2d"), theme = page.theme;
+    paint.setTransform(ratio, 0, 0, ratio, 0, 0);
+    paint.clearRect(0, 0, wide, high);
+    paint.font = getComputedStyle(document.body).font;
+
+    const [[x0, x1], [y0, y1]] = this.now, top = 8, height = Math.max(10, high - top - 44);
+    const marksOn = (column, low, high, most) => (column.date ? dateTicks : ticks)(low, high, most);
+    const up = marksOn(this.y, y0, y1, height / 45);
+    const left = 30 + Math.max(20, ...up.map(([, text]) => paint.measureText(text).width));
+    const width = Math.max(10, wide - left - 12), along = marksOn(this.x, x0, x1, width / 80);
+    this.area = {left, top, width, height};
+    const sx = width / (x1 - x0), sy = height / (y1 - y0);
+    const px = value => left + (value - x0) * sx, py = value => top + (y1 - value) * sy;
+
+    paint.lineWidth = 1;
+    paint.strokeStyle = theme.grid;
+    paint.beginPath();
+    for (const [value] of along) {
+      paint.moveTo(px(value), top);
+      paint.lineTo(px(value), top + height);
+    }
+    for (const [value] of up) {
+      paint.moveTo(left, py(value));
+      paint.lineTo(left + width, py(value));
+    }
+    paint.stroke();
+    paint.fillStyle = theme.muted;
+    paint.textAlign = "center";
+    paint.textBaseline = "top";
+    for (const [value, text] of along) paint.fillText(text, px(value), top + height + 5);
+    paint.textAlign = "right";
+    paint.textBaseline = "middle";
+    for (const [value, text] of up) paint.fillText(text, left - 5, py(value));
+    paint.fillStyle = theme.ink;
+    paint.textAlign = "center";
+    paint.fillText(this.x.name, left + width / 2, high - 9, width);
+    paint.save();
+    paint.translate(9, top + height / 2);
+    paint.rotate(-Math.PI / 2);
+    paint.fillText(this.y.name, 0, 0, height);
+    paint.restore();
+    paint.strokeStyle = theme.faint;
+    paint.strokeRect(left, top, width, height);
+
+    paint.save();
+    paint.beginPath();
+    paint.rect(left, top, width, height);
+    paint.clip();
+    if (page.lines) this.paintLines(paint, px, py);
+    this.paintDots(paint, ratio);
+    paint.strokeStyle = theme.ink;
+    paint.lineWidth = page.stroke;
+    for (const i of selected) {
+      if (!clusters[cluster[i]].on) continue;
+      paint.beginPath();
+      paint.arc(px(this.x.values[i]), py(this.y.values[i]), page.dot / 2 + 2, 0, 7);
+      paint.stroke();
+    }
+    if (this.box) {
+      const [[ax, ay], [bx, by]] = this.box;
+      paint.setLineDash([5, 4]);
+      paint.strokeRect(ax, ay, bx - ax, by - ay);
+    }
+    paint.restore();
+    this.back.disabled = this.now.every((range, side) => range.every((value, end) =>
+      Math.abs(value - this.home[side][end])
+        < 1e-6 * Math.min(range[1] - range[0], this.home[side][1] - this.home[side][0])));
+  }
+
+  paintLines(paint, px, py) {
+    if (!this.paths) {   // each cluster's rows in order of x
+      const x = this.x.values, y = this.y.values;
+      this.paths = clusters.map(() => []);
+      for (let i = 0; i < count; i++)
+        if (Number.isFinite(x[i]) && Number.isFinite(y[i])) this.paths[cluster[i]].push(i);
+      for (const rows of this.paths) rows.sort((a, b) => x[a] - x[b] || y[a] - y[b]);
+    }
+    clusters.forEach(({on, line}, index) => {
+      if (!on || !line) return;
+      const [red, green, blue, opacity] = line;
+      paint.strokeStyle = `rgba(${red},${green},${blue},${opacity / 255})`;
+      paint.lineWidth = opacity === 255 ? 2 : 1;
+      paint.beginPath();
+      for (const i of this.paths[index]) paint.lineTo(px(this.x.values[i]), py(this.y.values[i]));
+      paint.stroke();
+    });
+  }
+
+  paintDots(paint, ratio) {
+    if (!shapes || shapes.ratio !== ratio) shapes = makeShapes(ratio);
+    const {left, top, width, height} = this.area, x = this.x.values, y = this.y.values;
+    const edge = Math.max(...[...shapes.kinds.values()].map(shape => shape.reach));
+    const wide = Math.ceil(width * ratio) + 1, high = Math.ceil(height * ratio) + 1;
+    const room = 2 * edge;   // at each side, for dots that are partly outside
+    const across = wide + 2 * room, down = high + 2 * room;
+    if (!this.dots || this.dots.width !== across || this.dots.height !== down) {
+      this.dots = document.createElement("canvas");
+      this.dots.width = across;
+      this.dots.height = down;
+      this.image = this.dots.getContext("2d").createImageData(across, down);
+    }
+    const bytes = this.image.data;
+    bytes.fill(0);
+    const offsets = new Map([...shapes.kinds].map(([kind, {pixels}]) => [kind, {
+      at: Int32Array.from(pixels, ([dx, dy]) => 4 * (dy * across + dx)),
+      cover: Uint8Array.from(pixels, pixel => pixel[2])}]));
+
+    const startX = this.now[0][0], startY = this.now[1][1];
+    const perX = width * ratio / (this.now[0][1] - startX);
+    const perY = height * ratio / (startY - this.now[1][0]);
+    const isOn = clusters.map(cluster => cluster.on);
+    for (const i of order) {
+      const atX = (x[i] - startX) * perX, atY = (startY - y[i]) * perY;
+      if (!(atX > -edge && atX < wide + edge && atY > -edge && atY < high + edge)
+          || !isOn[cluster[i]]) continue;
+      const column = Math.floor(atX) + room, line = Math.floor(atY) + room;
+      const kind = 4 * look[i], {at, cover} = offsets.get(marks[kind + 3]);
+      const red = marks[kind], green = marks[kind + 1], blue = marks[kind + 2];
+      const middle = 4 * (line * across + column);
+      for (let j = 0; j < at.length; j++) {
+        const pixel = middle + at[j], share = cover[j];
+        const below = bytes[pixel + 3];
+        if (share === 255 || below === 0) {
+          bytes[pixel] = red;
+          bytes[pixel + 1] = green;
+          bytes[pixel + 2] = blue;
+          bytes[pixel + 3] = share;
+        } else {
+          const rest = below * (255 - share) / 255, sum = share + rest;
+          bytes[pixel] = (red * share + bytes[pixel] * rest) / sum;
+          bytes[pixel + 1] = (green * share + bytes[pixel + 1] * rest) / sum;
+          bytes[pixel + 2] = (blue * share + bytes[pixel + 2] * rest) / sum;
+          bytes[pixel + 3] = sum;
+        }
+      }
+    }
+    this.dots.getContext("2d").putImageData(this.image, 0, 0);
+    paint.setTransform(1, 0, 0, 1, 0, 0);   // pixel on pixel, or they would be blurred
+    paint.drawImage(this.dots, Math.round(left * ratio) - room, Math.round(top * ratio) - room);
+    paint.setTransform(ratio, 0, 0, ratio, 0, 0);
+  }
+}
+
+function hideTip() {
+  get("tip").style.display = "none";
+}
+
+// -------------------------------------------------------------------- buttons
+
+let tool = "pan";
+function setTool(name) {
+  tool = name;
+  for (const id of ["pan", "box"]) get(id).setAttribute("aria-pressed", id === name);
+  for (const graph of graphs) graph.canvas.style.cursor = name === "pan" ? "grab" : "crosshair";
+}
+get("pan").onclick = () => setTool("pan");
+get("box").onclick = () => setTool("box");
+get("reset").onclick = () => graphs.forEach(graph => graph.reset());
+
+function show(change) {
+  clusters.forEach((cluster, index) => { cluster.on = change(cluster, index); });
+  let points = 0;
+  for (const {on, count, button} of clusters) {
+    button.setAttribute("aria-pressed", on);
+    if (on) points += count;
+  }
+  get("count").textContent = `${points} of ${count} points shown`;
+  hideTip();
+  graphs.forEach(graph => graph.draw());
+}
+
+clusters.forEach((cluster, index) => {
+  cluster.row = make("div", get("clusters"), undefined, "row");
+  const button = cluster.button = make("button", cluster.row, undefined, "show");
+  button.title = "Show or hide";
+  const mark = make("span", button, cluster.noise ? "\u00d7" : "",
+                    cluster.noise ? "mark noise" : "mark");
+  mark.style.background = mark.style.color = cluster.color;
+  make("span", button, cluster.name);
+  make("span", button, cluster.count);
+  button.onclick = () => show((other, at) => at === index ? !other.on : other.on);
+  const only = make("button", cluster.row, "Only", "only");
+  only.title = "Hide all others";
+  only.onclick = () => show((_, at) => at === index);
+});
+get("all").onclick = () => show(() => true);
+get("none").onclick = () => show(() => false);
+get("search").oninput = event => {
+  const text = event.target.value.trim().toLowerCase();
+  for (const {name, row} of clusters) row.style.display = name.includes(text) ? "" : "none";
+};
+
+if (page.value !== null) {
+  get("bar").hidden = false;
+  get("value").textContent = columns[page.value].name;
+  const paint = get("bar").querySelector("canvas").getContext("2d");
+  for (let i = 0; i < 256; i++) {
+    paint.fillStyle = `rgb(${marks[4 * i]},${marks[4 * i + 1]},${marks[4 * i + 2]})`;
+    paint.fillRect(i, 0, 1, 1);
+  }
+  get("ends").children[0].textContent = page.ends[0];
+  get("ends").children[1].textContent = page.ends[1];
+}
+
+get("graphs").style.gridTemplateColumns = `repeat(${page.across}, minmax(0, 1fr))`;
+const graphs = page.graphs.map(given => new Graph(given));
+setTool("pan");
+show(() => true);
+</script>
+</body>
+</html>
